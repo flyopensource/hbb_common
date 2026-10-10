@@ -1321,6 +1321,16 @@ impl Config {
     }
 
     pub fn get_effective_server_option(k: &str) -> String {
+        if Self::is_provisioned_server_required()
+            && (Self::use_managed_server_profile() || k == keys::OPTION_API_SERVER)
+        {
+            return HIDDEN_SERVER_SETTINGS
+                .read()
+                .unwrap()
+                .get(k)
+                .cloned()
+                .unwrap_or_default();
+        }
         if Self::is_manual_server_profile() && !Self::desktop_managed_server_profile_active() {
             return Self::get_option(k);
         }
@@ -1333,7 +1343,24 @@ impl Config {
     }
 
     pub fn is_manual_server_profile() -> bool {
+        if Self::is_provisioned_server_required() {
+            return !Self::use_managed_server_profile();
+        }
         !Self::get_option(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER).is_empty()
+    }
+
+    pub fn use_managed_server_profile() -> bool {
+        Self::is_provisioned_server_required()
+            && Self::get_option(keys::OPTION_USE_MANAGED_SERVER_PROFILE) != "N"
+    }
+
+    pub fn get_hidden_server_option(k: &str) -> String {
+        HIDDEN_SERVER_SETTINGS
+            .read()
+            .unwrap()
+            .get(k)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn has_hidden_server_profile() -> bool {
@@ -3043,6 +3070,7 @@ pub mod keys {
     pub const OPTION_CUSTOM_RENDEZVOUS_SERVER: &str = "custom-rendezvous-server";
     pub const OPTION_API_SERVER: &str = "api-server";
     pub const OPTION_KEY: &str = "key";
+    pub const OPTION_USE_MANAGED_SERVER_PROFILE: &str = "android-use-managed-server-profile";
     pub const OPTION_ALLOW_WEBSOCKET: &str = "allow-websocket";
     pub const OPTION_PRESET_ADDRESS_BOOK_NAME: &str = "preset-address-book-name";
     pub const OPTION_PRESET_ADDRESS_BOOK_TAG: &str = "preset-address-book-tag";
@@ -3401,6 +3429,7 @@ mod tests {
         original_hidden_server_settings: HashMap<String, String>,
         original_hidden_server_password: String,
         original_desktop_managed_server_profile_active: bool,
+        original_provisioned_server_required: bool,
     }
 
     struct ConfigFileRestoreGuard {
@@ -3417,11 +3446,13 @@ mod tests {
             let original_hidden_server_password = HIDDEN_SERVER_PASSWORD.read().unwrap().clone();
             let original_desktop_managed_server_profile_active =
                 Config::desktop_managed_server_profile_active();
+            let original_provisioned_server_required = Config::is_provisioned_server_required();
             *CONFIG.write().unwrap() = config;
             *CONFIG2.write().unwrap() = Config2::default();
             *HARD_SETTINGS.write().unwrap() = hard_settings;
             DESKTOP_MANAGED_SERVER_PROFILE_ACTIVE
                 .store(false, std::sync::atomic::Ordering::Relaxed);
+            Config::set_provisioned_server_required(false);
             Self {
                 original_config,
                 original_config2,
@@ -3429,6 +3460,7 @@ mod tests {
                 original_hidden_server_settings,
                 original_hidden_server_password,
                 original_desktop_managed_server_profile_active,
+                original_provisioned_server_required,
             }
         }
     }
@@ -3444,6 +3476,7 @@ mod tests {
                 self.original_desktop_managed_server_profile_active,
                 std::sync::atomic::Ordering::Relaxed,
             );
+            Config::set_provisioned_server_required(self.original_provisioned_server_required);
         }
     }
 
@@ -3548,6 +3581,71 @@ mod tests {
                 "manual.example:21116"
             );
             assert!(Config::get_effective_server_option(keys::OPTION_RELAY_SERVER).is_empty());
+            assert!(Config::get_preset_password_storage_and_salt().0.is_empty());
+        });
+    }
+
+    #[test]
+    fn test_provisioned_server_profile_switch_keeps_api_managed() {
+        let mut manual_options = Config2::default();
+        manual_options.options.insert(
+            keys::OPTION_CUSTOM_RENDEZVOUS_SERVER.to_owned(),
+            "manual.example:21116".to_owned(),
+        );
+        manual_options.options.insert(
+            keys::OPTION_RELAY_SERVER.to_owned(),
+            "manual-relay.example:21117".to_owned(),
+        );
+        manual_options.options.insert(
+            keys::OPTION_API_SERVER.to_owned(),
+            "https://manual-api.example".to_owned(),
+        );
+        with_config_and_hard_settings(Config::default(), HashMap::new(), || {
+            *CONFIG2.write().unwrap() = manual_options;
+            Config::set_provisioned_server_required(true);
+            Config::set_hidden_server_profile(
+                HashMap::from([
+                    (
+                        keys::OPTION_CUSTOM_RENDEZVOUS_SERVER.to_owned(),
+                        "managed.example:21116".to_owned(),
+                    ),
+                    (
+                        keys::OPTION_RELAY_SERVER.to_owned(),
+                        "managed-relay.example:21117".to_owned(),
+                    ),
+                    (
+                        keys::OPTION_API_SERVER.to_owned(),
+                        "https://managed-api.example".to_owned(),
+                    ),
+                ]),
+                "hidden-password".to_owned(),
+            );
+
+            assert!(Config::use_managed_server_profile());
+            assert!(!Config::is_manual_server_profile());
+            assert_eq!(
+                Config::get_effective_server_option(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER),
+                "managed.example:21116"
+            );
+
+            Config::set_option(
+                keys::OPTION_USE_MANAGED_SERVER_PROFILE.to_owned(),
+                "N".to_owned(),
+            );
+            assert!(!Config::use_managed_server_profile());
+            assert!(Config::is_manual_server_profile());
+            assert_eq!(
+                Config::get_effective_server_option(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER),
+                "manual.example:21116"
+            );
+            assert_eq!(
+                Config::get_effective_server_option(keys::OPTION_RELAY_SERVER),
+                "manual-relay.example:21117"
+            );
+            assert_eq!(
+                Config::get_effective_server_option(keys::OPTION_API_SERVER),
+                "https://managed-api.example"
+            );
             assert!(Config::get_preset_password_storage_and_salt().0.is_empty());
         });
     }
