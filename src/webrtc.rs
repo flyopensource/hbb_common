@@ -1102,6 +1102,16 @@ impl WebRTCStream {
         Some(remote.split_whitespace().nth(3)?.matches(':').count() > 1)
     }
 
+    /// The remote endpoint of the nominated ICE pair, including its port.
+    pub async fn remote_addr(&self) -> Option<SocketAddr> {
+        let dtls = self.pc.sctp().transport();
+        let pair = dtls.ice_transport().get_selected_candidate_pair().await?;
+        let pair = pair.to_string();
+        let remote = pair.split(" <-> ").nth(1)?.split_whitespace().nth(3)?;
+        let (ip, port) = remote.rsplit_once(':')?;
+        Some(SocketAddr::new(ip.trim_matches(['[', ']']).parse().ok()?, port.parse().ok()?))
+    }
+
     #[inline]
     pub fn take_local_ice_rx(&self) -> Option<mpsc::UnboundedReceiver<String>> {
         self.local_ice_rx.lock().ok().and_then(|mut rx| rx.take())
@@ -2466,6 +2476,9 @@ IHR5cCBzcmZseCByYWRkciAwLjAuMC4wIHJwb3J0IDY0MDA4XHJcbmE9ZW5kLW9mLWNhbmRpZGF0ZXNc
 
             // Host-candidate loopback is direct, never TURN-relayed.
             assert_eq!(offerer.is_relayed().await, Some(false));
+            let remote = offerer.remote_addr().await.unwrap();
+            assert!(!remote.ip().is_unspecified());
+            assert_ne!(remote.port(), 0);
 
             // Small message.
             offerer.send_raw(b"hello".to_vec()).await.unwrap();
